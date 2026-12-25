@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>托育加班費紀錄</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef4f3;--card:#fff;--ink:#17343a;--line:#c5d8d6;--accent:#0f6b70;--on:#fff;--warn:#a8322d}
+@media(prefers-color-scheme:dark){:root{--bg:#10201f;--card:#182d2c;--ink:#e3f0ee;--line:#34514f;--accent:#6fc7c4;--on:#08201f;--warn:#ff9d96}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:640px;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.6 "Microsoft JhengHei","PingFang TC",sans-serif}
+h1{font-size:1.5rem}h2{font-size:1.1rem;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+label{display:block;margin-bottom:8px}
+input,select,button{font:inherit;border-radius:8px;border:1px solid var(--line);padding:9px 12px}
+input,select{width:100%;background:var(--bg);color:var(--ink)}
+button{background:var(--accent);color:var(--on);cursor:pointer;margin:4px 4px 0 0}
+button.del{background:none;color:var(--warn);padding:2px 8px}
+#total{font-size:2rem;font-weight:bold;color:var(--accent)}
+.row{display:flex;justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding:8px 0}
+#msg{color:var(--warn);min-height:1.6em}
+[hidden]{display:none!important}
+@media print{:root{--bg:#fff;--card:#fff;--ink:#000;--accent:#000}.noprint,button{display:none!important}}
+</style>
+</head>
+<body>
+<h1>托育加班費紀錄</h1>
+<div id="msg" role="alert"></div>
+
+<section id="lock">
+  <h2 id="lockTitle"></h2>
+  <label>密碼<input id="pw" type="password" autocomplete="current-password"></label>
+  <label id="pw2Box">再輸入一次<input id="pw2" type="password" autocomplete="new-password"></label>
+  <p id="hint">至少 10 個字，建議用一句自己記得的話加數字。忘記密碼就無法救回資料。</p>
+  <button id="go">進入</button>
+  <button id="reset" class="del">忘記密碼，重新設定</button>
+  <label class="noprint" style="margin-top:14px">還原備份檔<input id="imp" type="file" accept=".json"></label>
+</section>
+
+<main id="app" hidden>
+  <section class="noprint">
+    <h2>收費設定</h2>
+    <label>平日每小時（元）<input id="wd" type="number" min="0"></label>
+    <label>假日每小時（元，含紅字休息日）<input id="hd" type="number" min="0"></label>
+    <label>過夜每晚（元）<input id="nt" type="number" min="0"></label>
+  </section>
+  <section class="noprint">
+    <h2 id="formTitle">新增加班</h2>
+    <label>日期<input id="date" type="date"></label>
+    <label>寶寶<input id="child"></label>
+    <label>日期類型<select id="type"><option value="wd">平日</option><option value="hd">假日／紅字</option></select></label>
+    <label>幾點開始<input id="from" type="time"></label>
+    <label>幾點結束<input id="to" type="time"></label>
+    <label>加班幾小時（自動計算，可自行修改）<input id="hh" type="number" min="0" inputmode="numeric"></label>
+    <label>又幾分鐘<input id="mm" type="number" min="0" max="59" inputmode="numeric"></label>
+    <label><input id="night" type="checkbox" style="width:auto"> 這天有過夜（過一夜）</label>
+    <button id="add">新增紀錄</button>
+    <button id="cancel" hidden>取消修改</button>
+  </section>
+  <section class="noprint">
+    <h2>月結</h2>
+    <label>月份<input id="month" type="month"></label>
+    <div id="total"></div>
+    <div id="list"></div>
+  </section>
+  <section>
+    <pre id="report" style="font:inherit;white-space:pre-wrap;margin:0"></pre>
+    <button id="copy">複製明細</button>
+  </section>
+  <div class="noprint">
+    <button id="print">列印 / 存 PDF</button>
+    <button id="exp">下載加密備份</button>
+    <button id="out">鎖定</button>
+  </div>
+</main>
+
+<script>
+const KEY='overtime-vault-v1', $=id=>document.getElementById(id), enc=new TextEncoder();
+const b64=a=>{let s='';new Uint8Array(a).forEach(c=>s+=String.fromCharCode(c));return btoa(s)};
+const un=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+let key=null,salt=null,data=null,timer,queue=Promise.resolve(),editing=null;
+const say=t=>$('msg').textContent=t;
+const stored=()=>localStorage.getItem(KEY);
+
+async function derive(pw,s){
+  const base=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt:s,iterations:600000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+function save(){
+  const k=key,s=salt,text=JSON.stringify(data);
+  queue=queue.then(async()=>{
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},k,enc.encode(text));
+    localStorage.setItem(KEY,JSON.stringify({s:b64(s),iv:b64(iv),ct:b64(ct)}));
+  }).catch(()=>say('儲存失敗，請先下載備份。'));
+  return queue;
+}
+function showLock(){
+  const isNew=!stored();
+  $('lockTitle').textContent=isNew?'第一次使用，請設定密碼':'請輸入密碼';
+  $('pw2Box').hidden=$('hint').hidden=!isNew;
+  $('reset').hidden=isNew;
+}
+$('go').onclick=async()=>{
+  const pw=$('pw').value;say('');
+  if(!stored()){
+    if(pw.length<10)return say('密碼至少要 10 個字。');
+    if(pw!==$('pw2').value)return say('兩次密碼不一樣。');
+  }
+  $('go').disabled=true;
+  try{
+    if(stored()){
+      const v=JSON.parse(stored());salt=un(v.s);key=await derive(pw,salt);
+      data=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:un(v.iv)},key,un(v.ct))));
+    }else{
+      salt=crypto.getRandomValues(new Uint8Array(16));key=await derive(pw,salt);
+      data={wd:120,hd:150,nt:1000,items:[]};await save();
+    }
+    $('pw').value=$('pw2').value='';
+    data.wd??=120;data.hd??=150;data.nt??=1000;
+    for(const f of ['wd','hd','nt'])$(f).value=data[f];
+    const now=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString();
+    $('date').value=now.slice(0,10);setType();$('month').value=now.slice(0,7);
+    $('lock').hidden=true;$('app').hidden=false;render();idle();
+  }catch(e){say('密碼錯誤，或資料已損壞。')}
+  $('go').disabled=false;
+};
+$('reset').onclick=()=>{
+  if(!confirm('這會永久刪除這個瀏覽器裡的所有加班費紀錄，無法復原。要繼續嗎？'))return;
+  if(prompt('請輸入「刪除」兩個字確認')!=='刪除')return say('已取消，紀錄沒有刪除。');
+  localStorage.removeItem(KEY);
+  $('pw').value=$('pw2').value='';showLock();say('已清除，請設定新密碼。');
+};
+$('pw').onkeydown=$('pw2').onkeydown=e=>{if(e.key==='Enter')$('go').click()};
+
+const dur=n=>(n>=60?Math.floor(n/60)+'小時':'')+(n%60||!n?n%60+'分':'');
+const rateOf=i=>i.rate??(i.over?Math.round((i.fee-(i.nf||0))*60/i.over):0);
+function report(items){
+  const out=[];
+  for(const child of [...new Set(items.map(i=>i.child))]){
+    const mine=items.filter(i=>i.child===child).sort((a,b)=>(a.date+(a.from??a.due)).localeCompare(b.date+(b.from??b.due)));
+    const lines=[child+' '+Number(mine[0].date.slice(5,7))+'月加班'],groups={},nights={};
+    let count=0,mins=0,total=0;
+    for(const date of [...new Set(mine.map(i=>i.date))]){
+      const day=mine.filter(i=>i.date===date),m=day.reduce((n,i)=>n+i.over,0);
+      lines.push(date.slice(5,7)+date.slice(8)+(m?`   (${dur(m)})`:''));
+      for(const i of day){
+        const a=i.from??i.due,b=i.to??i.real;
+        if(a&&b)lines.push(a+'~'+b);
+        if(i.over){const r=rateOf(i),g=groups[r]??={m:0,f:0};g.m+=i.over;g.f+=i.fee-(i.nf||0)}
+        if(i.night){count++;lines.push(`過夜${count}晚`);nights[i.nf]=(nights[i.nf]||0)+1}
+        mins+=i.over;total+=i.fee;
+      }
+    }
+    lines.push('');
+    if(mins)lines.push('加班'+dur(mins));
+    for(const [r,g] of Object.entries(groups))lines.push(`${r}×${g.m%3?dur(g.m):+(g.m/60).toFixed(2)}\n=${g.f}`);
+    for(const [p,n] of Object.entries(nights))lines.push(`${p}×${n}\n=${p*n}`);
+    lines.push('共'+total+'元');
+    out.push(lines.join('\n'));
+  }
+  return out.join('\n\n');
+}
+function render(){
+  const items=data.items.filter(i=>i.date.startsWith($('month').value)).sort((a,b)=>a.date.localeCompare(b.date));
+  $('report').textContent=report(items);
+  $('total').textContent='合計 '+items.reduce((n,i)=>n+i.fee,0).toLocaleString()+' 元';
+  $('list').textContent=items.length?'':'這個月還沒有紀錄。';
+  for(const i of items){
+    const row=document.createElement('div'),t=document.createElement('span'),d=document.createElement('button');
+    row.className='row';
+    t.textContent=`${i.date}${i.type==='hd'?'（假日）':''} ${i.child}　${i.from??i.due}–${i.to??i.real}　${Math.floor(i.over/60)} 小時 ${i.over%60} 分${i.night?'　過夜':''}　${i.fee} 元`;
+    d.className='del';d.textContent='刪除';
+    d.onclick=()=>{if(confirm('刪除這筆紀錄？')){if(editing===i)endEdit();data.items=data.items.filter(x=>x!==i);save();render()}};
+    const ed=document.createElement('button'),box=document.createElement('span');
+    ed.textContent='修改';ed.onclick=()=>startEdit(i);
+    box.style.whiteSpace='nowrap';box.append(ed,d);
+    row.append(t,box);$('list').append(row);
+  }
+}
+function setType(){
+  const d=new Date($('date').value+'T12:00').getDay();
+  $('type').value=(d===0||d===6||(d===5&&$('from').value>='20:00'))?'hd':'wd';
+}
+$('date').onchange=setType;
+function calc(){
+  const a=$('from').value,b=$('to').value;
+  if(!a||!b)return;
+  const min=t=>+t.slice(0,2)*60+ +t.slice(3);
+  const n=(min(b)-min(a)+1440)%1440;
+  $('hh').value=Math.floor(n/60);$('mm').value=n%60;
+}
+$('to').oninput=calc;
+$('from').oninput=()=>{calc();if(new Date($('date').value+'T12:00').getDay()===5)setType()};
+function startEdit(i){
+  editing=i;
+  $('date').value=i.date;$('child').value=i.child;$('type').value=i.type??'wd';
+  $('from').value=i.from??i.due;$('to').value=i.to??i.real;
+  $('night').checked=!!i.night;$('hh').value=Math.floor(i.over/60);$('mm').value=i.over%60;
+  $('formTitle').textContent='修改紀錄';$('add').textContent='儲存修改';$('cancel').hidden=false;
+  $('formTitle').scrollIntoView();
+}
+function endEdit(){
+  editing=null;$('from').value=$('to').value=$('hh').value=$('mm').value='';$('night').checked=false;
+  $('formTitle').textContent='新增加班';$('add').textContent='新增紀錄';$('cancel').hidden=true;say('');
+}
+$('cancel').onclick=endEdit;
+$('add').onclick=()=>{
+  const date=$('date').value,child=$('child').value.trim(),from=$('from').value,to=$('to').value,type=$('type').value;
+  const h=Number($('hh').value),m=Number($('mm').value),over=h*60+m;
+  const night=$('night').checked;
+  if(!date||!child||(!night&&(!from||!to)))return say('日期、寶寶、開始和結束時間都要填。');
+  if(!Number.isInteger(h)||!Number.isInteger(m)||h<0||m<0||m>59||(over<=0&&!night))return say('請填加班時數（分鐘為 0 到 59）。');
+  const rate=editing&&editing.type===type&&editing.over>0?rateOf(editing):data[type];
+  const nf=night?(editing&&editing.night?editing.nf:data.nt):0;
+  if(new Date(date+'T12:00').getDay()===5&&from&&from<'20:00'&&(to>'20:00'||to<from))return say('週五跨過晚上 8 點，請分兩筆：20:00 以前一筆（平日），20:00 以後一筆（假日）。');
+  const fee=Math.round(over*rate/60)+nf;
+  const item={date,child,from,to,type,over,rate,night,nf,fee};
+  if(editing)data.items[data.items.indexOf(editing)]=item;else data.items.push(item);
+  endEdit();$('month').value=date.slice(0,7);save();render();
+};
+for(const f of ['wd','hd','nt'])$(f).onchange=()=>{
+  data[f]=Math.max(0,Number($(f).value)||0);$(f).value=data[f];save();
+};
+$('month').onchange=render;
+$('print').onclick=()=>print();
+$('copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText($('report').textContent);$('copy').textContent='已複製'}
+  catch(e){$('copy').textContent='無法複製，請長按文字選取'}
+  setTimeout(()=>$('copy').textContent='複製明細',2000);
+};
+$('exp').onclick=async()=>{
+  await queue;
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([stored()],{type:'application/json'}));
+  a.download='overtime-backup.json';a.click();
+};
+$('imp').onchange=async e=>{
+  try{
+    const text=await e.target.files[0].text(),v=JSON.parse(text);
+    if(!v.s||!v.iv||!v.ct)throw 0;
+    if(stored()&&!confirm('會覆蓋目前的紀錄，確定嗎？'))return;
+    localStorage.setItem(KEY,text);showLock();say('備份已載入，請輸入備份當時的密碼。');
+  }catch(x){say('這不是有效的備份檔。')}
+  e.target.value='';
+};
+async function lock(){await queue;location.reload()}
+$('out').onclick=lock;
+function idle(){clearTimeout(timer);if(key)timer=setTimeout(lock,300000)}
+['click','keydown','touchstart','input'].forEach(n=>addEventListener(n,idle));
+showLock();
+</script>
+</body>
+</html>
